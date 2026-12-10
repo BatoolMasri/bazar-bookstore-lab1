@@ -4,7 +4,14 @@ import os
 from itertools import cycle
 from threading import Lock
 
+if __package__:
+    from .cache import ReadCache
+else:
+    from cache import ReadCache
+
 app = Flask(__name__)
+read_cache = ReadCache()
+CACHE_ENABLED = os.getenv("CACHE_ENABLED", "true").lower() == "true"
 
 def replica_urls(plural, singular, default):
     return [
@@ -32,6 +39,13 @@ def next_replica(replicas):
 
 @app.route("/search/<topic>", methods=["GET"])
 def search(topic):
+    key = ("search", topic)
+    if CACHE_ENABLED:
+        cached = read_cache.get(key)
+        if cached is not None:
+            print("CACHE HIT:", key, flush=True)
+            return jsonify(cached), 200
+        print("CACHE MISS:", key, flush=True)
     try:
         response = requests.get(
             f"{next_replica(catalog_replicas)}/search/{topic}",
@@ -39,6 +53,9 @@ def search(topic):
         )
 
         result = response.json()
+
+        if CACHE_ENABLED and response.status_code == 200:
+            read_cache.set(key, result)
 
         # Print nicely formatted search results.
         if response.status_code == 200 and isinstance(result, list):
@@ -67,6 +84,13 @@ def search(topic):
 
 @app.route("/info/<int:item_id>", methods=["GET"])
 def info(item_id):
+    key = ("info", item_id)
+    if CACHE_ENABLED:
+        cached = read_cache.get(key)
+        if cached is not None:
+            print("CACHE HIT:", key, flush=True)
+            return jsonify(cached), 200
+        print("CACHE MISS:", key, flush=True)
     try:
         response = requests.get(
             f"{next_replica(catalog_replicas)}/info/{item_id}",
@@ -74,6 +98,9 @@ def info(item_id):
         )
 
         result = response.json()
+
+        if CACHE_ENABLED and response.status_code == 200:
+            read_cache.set(key, result)
 
         # Print nicely formatted book information.
         if response.status_code == 200 and isinstance(result, dict):
@@ -110,3 +137,4 @@ def purchase(item_id):
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)
+
