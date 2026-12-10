@@ -1,4 +1,4 @@
-﻿from flask import Flask, jsonify
+﻿from flask import Flask, jsonify, request
 import requests
 import os
 from itertools import cycle
@@ -40,6 +40,7 @@ def next_replica(replicas):
 @app.route("/search/<topic>", methods=["GET"])
 def search(topic):
     key = ("search", topic)
+    cache_version = read_cache.version()
     if CACHE_ENABLED:
         cached = read_cache.get(key)
         if cached is not None:
@@ -55,7 +56,7 @@ def search(topic):
         result = response.json()
 
         if CACHE_ENABLED and response.status_code == 200:
-            read_cache.set(key, result)
+            read_cache.set(key, result, cache_version)
 
         # Print nicely formatted search results.
         if response.status_code == 200 and isinstance(result, list):
@@ -85,6 +86,7 @@ def search(topic):
 @app.route("/info/<int:item_id>", methods=["GET"])
 def info(item_id):
     key = ("info", item_id)
+    cache_version = read_cache.version()
     if CACHE_ENABLED:
         cached = read_cache.get(key)
         if cached is not None:
@@ -100,7 +102,7 @@ def info(item_id):
         result = response.json()
 
         if CACHE_ENABLED and response.status_code == 200:
-            read_cache.set(key, result)
+            read_cache.set(key, result, cache_version)
 
         # Print nicely formatted book information.
         if response.status_code == 200 and isinstance(result, dict):
@@ -135,6 +137,30 @@ def purchase(item_id):
         }), 503
 
 
+@app.route("/cache/invalidate", methods=["POST"])
+def invalidate_cache():
+    data = request.get_json(silent=True) or {}
+
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON"}), 400
+
+    transaction_id = data.get("transaction_id")
+    phase = data.get("phase")
+
+    if not isinstance(transaction_id, str) or not transaction_id:
+        return jsonify({"error": "transaction_id is required"}), 400
+
+    if phase == "begin":
+        read_cache.begin_update(transaction_id)
+    elif phase == "end":
+        read_cache.end_update(transaction_id)
+    else:
+        return jsonify({"error": "Invalid phase"}), 400
+
+    print("CACHE INVALIDATION:", phase, transaction_id, flush=True)
+    return jsonify({"status": "success", "phase": phase}), 200
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)
+
 
