@@ -1,18 +1,40 @@
-from flask import Flask, jsonify
+﻿from flask import Flask, jsonify
 import requests
 import os
+from itertools import cycle
+from threading import Lock
 
 app = Flask(__name__)
 
-CATALOG_URL = os.getenv("CATALOG_URL", "http://127.0.0.1:5001")
-ORDER_URL = os.getenv("ORDER_URL", "http://127.0.0.1:5002")
+def replica_urls(plural, singular, default):
+    return [
+        url.strip().rstrip("/")
+        for url in os.getenv(plural, os.getenv(singular, default)).split(",")
+        if url.strip()
+    ]
+
+
+catalog_replicas = cycle(replica_urls(
+    "CATALOG_URLS", "CATALOG_URL", "http://127.0.0.1:5001"
+))
+
+order_replicas = cycle(replica_urls(
+    "ORDER_URLS", "ORDER_URL", "http://127.0.0.1:5002"
+))
+
+replica_lock = Lock()
+
+
+def next_replica(replicas):
+    with replica_lock:
+        return next(replicas)
 
 
 @app.route("/search/<topic>", methods=["GET"])
 def search(topic):
     try:
         response = requests.get(
-            f"{CATALOG_URL}/search/{topic}",
+            f"{next_replica(catalog_replicas)}/search/{topic}",
             timeout=5
         )
 
@@ -47,7 +69,7 @@ def search(topic):
 def info(item_id):
     try:
         response = requests.get(
-            f"{CATALOG_URL}/info/{item_id}",
+            f"{next_replica(catalog_replicas)}/info/{item_id}",
             timeout=5
         )
 
@@ -74,7 +96,7 @@ def info(item_id):
 def purchase(item_id):
     try:
         response = requests.post(
-            f"{ORDER_URL}/purchase/{item_id}",
+            f"{next_replica(order_replicas)}/purchase/{item_id}",
             timeout=5
         )
 
