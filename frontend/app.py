@@ -1,4 +1,4 @@
-﻿from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request
 import requests
 import os
 from itertools import cycle
@@ -39,13 +39,22 @@ def next_replica(replicas):
         return next(replicas)
 
 
+def read_conflict():
+    return jsonify({"error": "Catalog update in progress or read invalidated",
+                    "status": "retry_read"}), 503
+
+
 @app.route("/search/<topic>", methods=["GET"])
 def search(topic):
     key = ("search", topic)
     cache_version = read_cache.version()
+    if not read_cache.read_allowed(cache_version):
+        return read_conflict()
     if CACHE_ENABLED:
         cached = read_cache.get(key)
         if cached is not None:
+            if not read_cache.read_allowed(cache_version):
+                return read_conflict()
             print("CACHE HIT:", key, flush=True)
             return jsonify(cached), 200
         print("CACHE MISS:", key, flush=True)
@@ -55,6 +64,8 @@ def search(topic):
             timeout=5
         )
         result = response.json()
+        if not read_cache.read_allowed(cache_version):
+            return read_conflict()
         if CACHE_ENABLED and response.status_code == 200:
             read_cache.set(key, result, cache_version)
         # Print nicely formatted search results.
@@ -71,6 +82,8 @@ def search(topic):
             else:
                 print("No books found.", flush=True)
             print("====================================\n", flush=True)
+        if not read_cache.read_allowed(cache_version):
+            return read_conflict()
         return jsonify(result), response.status_code
     except (requests.RequestException, ValueError):
         return jsonify({
@@ -82,9 +95,13 @@ def search(topic):
 def info(item_id):
     key = ("info", item_id)
     cache_version = read_cache.version()
+    if not read_cache.read_allowed(cache_version):
+        return read_conflict()
     if CACHE_ENABLED:
         cached = read_cache.get(key)
         if cached is not None:
+            if not read_cache.read_allowed(cache_version):
+                return read_conflict()
             print("CACHE HIT:", key, flush=True)
             return jsonify(cached), 200
         print("CACHE MISS:", key, flush=True)
@@ -94,6 +111,8 @@ def info(item_id):
             timeout=5
         )
         result = response.json()
+        if not read_cache.read_allowed(cache_version):
+            return read_conflict()
         if CACHE_ENABLED and response.status_code == 200:
             read_cache.set(key, result, cache_version)
         # Print nicely formatted book information.
@@ -104,6 +123,8 @@ def info(item_id):
             print(f"Price   : ${result.get('price')}", flush=True)
             print(f"Stock   : {result.get('quantity')}", flush=True)
             print("======================================\n", flush=True)
+        if not read_cache.read_allowed(cache_version):
+            return read_conflict()
         return jsonify(result), response.status_code
     except (requests.RequestException, ValueError):
         return jsonify({

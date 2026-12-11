@@ -1,4 +1,4 @@
-﻿from threading import Lock
+from threading import Lock
 
 
 class ReadCache:
@@ -47,3 +47,7 @@ class ReadCache:
             self._pending.discard(transaction_id)
             self._version += 1
             self._data.clear()
+
+    def read_allowed(self, version):
+        with self._lock:
+            return not self._pending and version == self._version
