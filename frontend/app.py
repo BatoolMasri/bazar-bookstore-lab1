@@ -12,6 +12,8 @@ else:
 app = Flask(__name__)
 read_cache = ReadCache()
 CACHE_ENABLED = os.getenv("CACHE_ENABLED", "true").lower() == "true"
+ORDER_REQUEST_TIMEOUT = float(os.getenv("ORDER_REQUEST_TIMEOUT", "40"))
+
 
 def replica_urls(plural, singular, default):
     return [
@@ -52,17 +54,13 @@ def search(topic):
             f"{next_replica(catalog_replicas)}/search/{topic}",
             timeout=5
         )
-
         result = response.json()
-
         if CACHE_ENABLED and response.status_code == 200:
             read_cache.set(key, result, cache_version)
-
         # Print nicely formatted search results.
         if response.status_code == 200 and isinstance(result, list):
             print("\n========== SEARCH RESULTS ==========", flush=True)
             print(f"Topic: {topic}", flush=True)
-
             if result:
                 for book in result:
                     print(
@@ -72,11 +70,8 @@ def search(topic):
                     )
             else:
                 print("No books found.", flush=True)
-
             print("====================================\n", flush=True)
-
         return jsonify(result), response.status_code
-
     except (requests.RequestException, ValueError):
         return jsonify({
             "error": "Catalog service unavailable or invalid response"
@@ -98,12 +93,9 @@ def info(item_id):
             f"{next_replica(catalog_replicas)}/info/{item_id}",
             timeout=5
         )
-
         result = response.json()
-
         if CACHE_ENABLED and response.status_code == 200:
             read_cache.set(key, result, cache_version)
-
         # Print nicely formatted book information.
         if response.status_code == 200 and isinstance(result, dict):
             print("\n========== BOOK INFORMATION ==========", flush=True)
@@ -112,9 +104,7 @@ def info(item_id):
             print(f"Price   : ${result.get('price')}", flush=True)
             print(f"Stock   : {result.get('quantity')}", flush=True)
             print("======================================\n", flush=True)
-
         return jsonify(result), response.status_code
-
     except (requests.RequestException, ValueError):
         return jsonify({
             "error": "Catalog service unavailable or invalid response"
@@ -126,41 +116,37 @@ def purchase(item_id):
     try:
         response = requests.post(
             f"{next_replica(order_replicas)}/purchase/{item_id}",
-            timeout=5
+            timeout=ORDER_REQUEST_TIMEOUT
         )
-
         return jsonify(response.json()), response.status_code
-
     except (requests.RequestException, ValueError):
+        # A lost response does not prove that the purchase failed.
+        # Never retry a write automatically on another replica.
         return jsonify({
-            "error": "Order service unavailable or invalid response"
+            "error": "Order service unavailable or invalid response",
+            "status": "outcome_unknown",
+            "message": "Purchase outcome unknown; do not automatically retry"
         }), 503
 
 
 @app.route("/cache/invalidate", methods=["POST"])
 def invalidate_cache():
     data = request.get_json(silent=True) or {}
-
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid JSON"}), 400
-
     transaction_id = data.get("transaction_id")
     phase = data.get("phase")
-
     if not isinstance(transaction_id, str) or not transaction_id:
         return jsonify({"error": "transaction_id is required"}), 400
-
     if phase == "begin":
         read_cache.begin_update(transaction_id)
     elif phase == "end":
         read_cache.end_update(transaction_id)
     else:
         return jsonify({"error": "Invalid phase"}), 400
-
     print("CACHE INVALIDATION:", phase, transaction_id, flush=True)
     return jsonify({"status": "success", "phase": phase}), 200
 
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)
-
-
