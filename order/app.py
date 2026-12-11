@@ -1,4 +1,5 @@
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request, make_response
+from threading import Lock
 import sqlite3
 import os
 import uuid
@@ -19,6 +20,21 @@ CATALOG_URL = os.getenv(
     "CATALOG_URL",
     "http://127.0.0.1:5001"
 )
+
+# ==========================================
+# Lab 2 - Order Replication Configuration
+# ==========================================
+
+REPLICA_ID = os.getenv("REPLICA_ID", "order-1")
+REPLICA_ROLE = os.getenv("REPLICA_ROLE", "primary").lower()
+ORDER_PRIMARY_URL = os.getenv("ORDER_PRIMARY_URL", "http://order-1:5002")
+ORDER_PEER_URL = os.getenv("ORDER_PEER_URL", "")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://127.0.0.1:5000")
+REPLICATION_ENABLED = os.getenv("REPLICATION_ENABLED", "false").lower() == "true"
+REPLICATION_TIMEOUT = 5
+PURCHASE_LOCK = Lock()
+FORWARD_TIMEOUT = 30
+
 
 DB_PATH = os.getenv(
     "ORDER_DB_PATH",
@@ -159,7 +175,10 @@ def create_transaction(transaction_id, item_id):
 def health():
     return jsonify({
         "service": "order",
-        "status": "running"
+        "status": "running",
+        "replica_id": REPLICA_ID,
+        "role": REPLICA_ROLE,
+        "replication_enabled": REPLICATION_ENABLED
     }), 200
 
 
@@ -242,8 +261,93 @@ def compensate_purchase(transaction_id, item_id):
 # Purchase Book
 # ==========================================
 
+# Lab 2: the primary is the only writer. The backup receives an
+# authoritative snapshot, including transaction logs, in one SQLite commit.
+def sync_peer():
+    if not ORDER_PEER_URL:
+        return False
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN")
+        snapshot = {
+            "orders": [dict(row) for row in conn.execute("SELECT * FROM orders ORDER BY id")],
+            "transactions": [dict(row) for row in conn.execute("SELECT * FROM purchase_transactions ORDER BY transaction_id")],
+        }
+    finally:
+        conn.close()
+    try:
+        response = requests.post(
+            f"{ORDER_PEER_URL}/internal/replicate", json=snapshot,
+            timeout=REPLICATION_TIMEOUT
+        )
+        return response.status_code == 200 and response.json().get("status") == "replicated"
+    except (requests.RequestException, ValueError, AttributeError):
+        return False
+
+
+@app.route("/internal/replicate", methods=["POST"])
+def receive_replica():
+    if not REPLICATION_ENABLED or REPLICA_ROLE != "backup":
+        return jsonify({"error": "Replication receiver disabled"}), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in ("orders", "transactions")):
+        return jsonify({"error": "Invalid snapshot"}), 400
+    with PURCHASE_LOCK:
+        conn = get_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM purchase_transactions")
+            conn.execute("DELETE FROM orders")
+            conn.executemany(
+                "INSERT INTO orders (id,item_id,book_title,price,created_at) VALUES (:id,:item_id,:book_title,:price,:created_at)",
+                data["orders"]
+            )
+            conn.executemany(
+                "INSERT INTO purchase_transactions (transaction_id,item_id,status,order_id,details,created_at,updated_at) VALUES (:transaction_id,:item_id,:status,:order_id,:details,:created_at,:updated_at)",
+                data["transactions"]
+            )
+            conn.commit()
+        except (sqlite3.Error, TypeError, ValueError):
+            conn.rollback()
+            return jsonify({"error": "Snapshot rejected"}), 400
+        finally:
+            conn.close()
+    return jsonify({"status": "replicated"}), 200
+
+
 @app.route("/purchase/<int:item_id>", methods=["POST"])
 def purchase_book(item_id):
+    if not REPLICATION_ENABLED:
+        return execute_purchase(item_id)
+    if REPLICA_ROLE == "backup":
+        try:
+            response = requests.post(
+                f"{ORDER_PRIMARY_URL}/purchase/{item_id}", timeout=FORWARD_TIMEOUT
+            )
+            return jsonify(response.json()), response.status_code
+        except (requests.RequestException, ValueError):
+            return jsonify({"error": "Primary outcome unknown; do not automatically retry"}), 503
+    if REPLICA_ROLE != "primary":
+        return jsonify({"error": "Invalid replica role"}), 503
+    with PURCHASE_LOCK:
+        # Repair any previously unacknowledged snapshot before accepting a write.
+        try:
+            if not sync_peer():
+                return jsonify({"error": "Order backup unavailable; purchase not started"}), 503
+            response = make_response(execute_purchase(item_id))
+            if not sync_peer():
+                body = response.get_json() or {}
+                return jsonify({"error": "Order replication unconfirmed; do not automatically retry",
+                                "transaction_id": body.get("transaction_id"),
+                                "status": "needs_review"}), 503
+            if response.status_code == 200:
+                print(f"bought book {response.get_json()['title']}", flush=True)
+            return response
+        except sqlite3.Error:
+            return jsonify({"error": "Order state unavailable; outcome may be unknown"}), 503
+
+
+def execute_purchase(item_id):
 
     # --------------------------------------
     # Step 1: Generate unique transaction ID
@@ -520,7 +624,8 @@ def purchase_book(item_id):
 
     # Required Lab 1 purchase output message.
     # Print only after the order is saved successfully.
-    print(f"bought book {title}", flush=True)
+    if not REPLICATION_ENABLED:
+        print(f"bought book {title}", flush=True)
 
     return jsonify({
         "message": "Purchase successful",
