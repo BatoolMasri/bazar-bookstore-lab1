@@ -1,6 +1,50 @@
 from flask import Flask, jsonify, request
 import sqlite3
 import os
+import uuid
+from functools import wraps
+from threading import Lock
+import requests
+
+# Enable explicitly in Docker; standalone Lab 1 tests remain compatible.
+INVALIDATION_ENABLED = os.getenv("INVALIDATION_ENABLED", "false").lower() == "true"
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://127.0.0.1:5000").rstrip("/")
+INVALIDATION_TIMEOUT = 1.0
+MUTATION_LOCK = Lock()
+
+
+def notify_cache(token, phase):
+    try:
+        response = requests.post(
+            f"{FRONTEND_URL}/cache/invalidate",
+            json={"transaction_id": token, "phase": phase},
+            timeout=INVALIDATION_TIMEOUT,
+        )
+        body = response.json()
+        return (response.status_code == 200 and isinstance(body, dict)
+                and body.get("status") == "success" and body.get("phase") == phase)
+    except (requests.RequestException, ValueError):
+        return False
+
+
+def invalidate_mutation(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        if not INVALIDATION_ENABLED:
+            return handler(*args, **kwargs)
+        with MUTATION_LOCK:
+            token = str(uuid.uuid4())
+            if not notify_cache(token, "begin"):
+                return jsonify({"error": "Cache invalidation unconfirmed; write not started",
+                                "invalidation_id": token}), 503
+            # The existing handlers commit or roll back before returning.
+            # Unexpected exceptions deliberately leave the read gate closed.
+            result = handler(*args, **kwargs)
+            if not notify_cache(token, "end"):
+                return jsonify({"error": "Cache invalidation completion unconfirmed",
+                                "status": "outcome_unknown", "invalidation_id": token}), 503
+            return result
+    return wrapped
 
 # ==========================================
 # Bazar.com - Catalog Microservice
@@ -194,6 +238,7 @@ def info(item_id):
 # ==========================================
 
 @app.route("/update/<int:item_id>", methods=["PUT"])
+@invalidate_mutation
 def update_book(item_id):
     data = request.get_json(silent=True)
 
@@ -288,6 +333,7 @@ def update_book(item_id):
 # ==========================================
 
 @app.route("/decrement/<int:item_id>", methods=["POST"])
+@invalidate_mutation
 def decrement_stock(item_id):
     transaction_id = get_transaction_id()
 
@@ -427,6 +473,7 @@ def decrement_stock(item_id):
 # ==========================================
 
 @app.route("/restore/<int:item_id>", methods=["POST"])
+@invalidate_mutation
 def restore_stock(item_id):
     transaction_id = get_transaction_id()
 
