@@ -1,0 +1,6 @@
+cache,operation,requests,average_ms
+enabled,Search,100,15.246
+enabled,Info,100,18.488
+enabled,Purchase,3,281.956
+enabled,Invalidation,10,56.111
+enabled,Post-invalidation read,10,40.141
