@@ -196,3 +196,119 @@ Current limitations include:
 - Distributed network failures may cause uncertain transaction outcomes.
 - Automatic compensation does not provide full distributed transaction guarantees.
 - Additional recovery and monitoring mechanisms would be required for production deployment.
+---
+
+# Lab 2 - Replication, Caching and Performance
+
+## 12. Lab 2 Features
+
+- Two Catalog replicas with independent databases.
+- Two Order replicas with independent databases.
+- Round-robin load balancing.
+- In-memory cache for search and information requests.
+- Server-push cache invalidation before database mutations.
+- Primary-backup replication and synchronization.
+- Concurrent purchase protection.
+- Three additional books.
+- Performance benchmarking with and without caching.
+
+## 13. Docker Services
+
+| Service | Host Port | Role |
+|---|---:|---|
+| Frontend | 5050 | Load balancing and caching |
+| Catalog 1 | 5001 | Primary |
+| Catalog 2 | 5004 | Backup |
+| Order 1 | 5005 | Primary |
+| Order 2 | 5003 | Backup |
+
+## 14. Running Lab 2
+
+Requirements:
+
+- Docker Desktop with Docker Compose.
+- Python for local testing.
+- Python packages: flask, requests, matplotlib.
+
+Start the backend services:
+
+```bash
+docker compose stop frontend
+docker compose up -d --build catalog catalog-2 order-1 order-2
+```
+
+Wait until the backend services are ready.
+
+Before starting the frontend, synchronize both replica pairs.
+Ensure no other clients are writing during synchronization.
+
+```bash
+docker compose exec -T catalog python -c "import app; assert app.sync_catalog_peer()"
+docker compose exec -T order-1 python -c "import app; assert app.sync_peer()"
+```
+
+Both commands must succeed before continuing.
+
+```bash
+docker compose up -d --build frontend
+docker compose ps
+```
+
+Frontend URL:
+
+http://localhost:5050
+
+Example requests:
+
+- GET /search/distributed%20systems
+- GET /info/1
+- POST /purchase/1
+
+## 15. Performance Results
+
+| Operation | Without Cache (ms) | With Cache (ms) | Improvement |
+|---|---:|---:|---:|
+| Search | 27.251 | 15.246 | 44.05% |
+| Info | 29.754 | 18.488 | 37.86% |
+| Purchase | 276.914 | 281.956 | -1.82% |
+| Invalidation | 55.497 | 56.111 | -1.11% |
+| Post-invalidation read | 43.082 | 40.141 | 6.83% |
+
+Caching improved read performance significantly.
+Purchase requests are not cached.
+
+The invalidation benchmark measures synthetic begin/end
+requests rather than isolated database write overhead.
+Purchase measurements use three requests per configuration.
+
+### Performance Chart
+
+![Performance Comparison](docs/lab2-performance-chart.png)
+
+## 16. Testing Results
+
+- 22 regression and concurrency tests passed.
+- All seven catalog books matched through the REST API.
+- Both Order replicas contained 31 orders and 45 transactions.
+- Sorted order and transaction SHA-256 hashes matched.
+- No overselling was detected.
+- Cache invalidation and failure recovery were verified.
+
+## 17. Lab 2 Documentation
+
+- [Frontend Design](docs/batool-lab2-design.md)
+- [Replication Design](docs/raana-lab2-design.md)
+- [Replication Tests](docs/raana-lab2-test-results.md)
+- [Integration Results](docs/lab2-integration-results.md)
+- [Performance Table](docs/lab2-performance-table.md)
+- [Performance Comparison CSV](docs/lab2-performance-comparison.csv)
+
+## 18. Lab 2 Limitations
+
+- Startup synchronization requires manual execution.
+- Pending invalidation state is stored in memory.
+- Automatic primary failover is not implemented.
+- Primary replicas may become write bottlenecks.
+- Global cache invalidation may remove unaffected entries.
+- Full crash recovery requires additional mechanisms.
+
