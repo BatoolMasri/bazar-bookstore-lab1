@@ -11,6 +11,21 @@ INVALIDATION_ENABLED = os.getenv("INVALIDATION_ENABLED", "false").lower() == "tr
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://127.0.0.1:5000").rstrip("/")
 INVALIDATION_TIMEOUT = 1.0
 MUTATION_LOCK = Lock()
+PENDING_INVALIDATIONS = set()
+
+# Lab 2 - Catalog replication configuration.
+REPLICA_ID = os.getenv("REPLICA_ID", "catalog-1")
+REPLICA_ROLE = os.getenv("REPLICA_ROLE", "primary").lower()
+REPLICATION_ENABLED = os.getenv(
+    "REPLICATION_ENABLED", "false"
+).lower() == "true"
+
+CATALOG_PEER_URL = os.getenv(
+    "CATALOG_PEER_URL", ""
+).rstrip("/")
+
+REPLICATION_TIMEOUT = 3
+
 
 
 def notify_cache(token, phase):
@@ -30,20 +45,73 @@ def notify_cache(token, phase):
 def invalidate_mutation(handler):
     @wraps(handler)
     def wrapped(*args, **kwargs):
-        if not INVALIDATION_ENABLED:
+
+        if REPLICATION_ENABLED and REPLICA_ROLE != "primary":
+            return jsonify({
+                "error": "Writes must be sent to the primary catalog"
+            }), 503
+
+        if not INVALIDATION_ENABLED and not REPLICATION_ENABLED:
             return handler(*args, **kwargs)
+
         with MUTATION_LOCK:
+
+            # Recover unfinished invalidations before new writes.
+            if PENDING_INVALIDATIONS:
+                if REPLICATION_ENABLED and not sync_catalog_peer():
+                    return jsonify({
+                        "error": "Catalog recovery pending"
+                    }), 503
+
+                for pending_token in list(PENDING_INVALIDATIONS):
+                    if not notify_cache(pending_token, "end"):
+                        return jsonify({
+                            "error": "Cache recovery pending"
+                        }), 503
+
+                    PENDING_INVALIDATIONS.discard(pending_token)
+
             token = str(uuid.uuid4())
-            if not notify_cache(token, "begin"):
-                return jsonify({"error": "Cache invalidation unconfirmed; write not started",
-                                "invalidation_id": token}), 503
-            # The existing handlers commit or roll back before returning.
-            # Unexpected exceptions deliberately leave the read gate closed.
+
+            if INVALIDATION_ENABLED:
+                PENDING_INVALIDATIONS.add(token)
+
+                if not notify_cache(token, "begin"):
+                    return jsonify({
+                        "error": "Cache invalidation unconfirmed",
+                        "invalidation_id": token
+                    }), 503
+
+            if REPLICATION_ENABLED:
+                if not sync_catalog_peer():
+                    return jsonify({
+                        "error": "Catalog backup unavailable",
+                        "status": "write_not_started",
+                        "invalidation_id": token
+                    }), 503
+
             result = handler(*args, **kwargs)
-            if not notify_cache(token, "end"):
-                return jsonify({"error": "Cache invalidation completion unconfirmed",
-                                "status": "outcome_unknown", "invalidation_id": token}), 503
+
+            if REPLICATION_ENABLED:
+                if not sync_catalog_peer():
+                    return jsonify({
+                        "error": "Catalog replication unconfirmed",
+                        "status": "outcome_unknown",
+                        "invalidation_id": token
+                    }), 503
+
+            if INVALIDATION_ENABLED:
+                if not notify_cache(token, "end"):
+                    return jsonify({
+                        "error": "Cache invalidation completion unconfirmed",
+                        "status": "outcome_unknown",
+                        "invalidation_id": token
+                    }), 503
+
+            PENDING_INVALIDATIONS.discard(token)
+
             return result
+
     return wrapped
 
 # ==========================================
@@ -619,6 +687,118 @@ def restore_stock(item_id):
 # ==========================================
 # Start Catalog Microservice
 # ==========================================
+
+
+# ==========================================
+# Lab 2 - Catalog Primary-Backup Replication
+# ==========================================
+
+def sync_catalog_peer():
+    if not CATALOG_PEER_URL:
+        return False
+
+    conn = get_connection()
+
+    try:
+        conn.execute("BEGIN")
+
+        snapshot = {
+            "books": [
+                dict(row) for row in conn.execute(
+                    "SELECT * FROM books ORDER BY id"
+                )
+            ],
+            "transactions": [
+                dict(row) for row in conn.execute(
+                    "SELECT * FROM stock_transactions "
+                    "ORDER BY transaction_id"
+                )
+            ]
+        }
+
+    finally:
+        conn.close()
+
+    try:
+        response = requests.post(
+            f"{CATALOG_PEER_URL}/internal/replicate",
+            json=snapshot,
+            timeout=REPLICATION_TIMEOUT
+        )
+
+        return (
+            response.status_code == 200
+            and response.json().get("status") == "replicated"
+        )
+
+    except (requests.RequestException, ValueError, AttributeError):
+        return False
+
+
+@app.route("/internal/replicate", methods=["POST"])
+def receive_catalog_replica():
+
+    if not REPLICATION_ENABLED or REPLICA_ROLE != "backup":
+        return jsonify({
+            "error": "Replication receiver disabled"
+        }), 403
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict) or not all(
+        isinstance(data.get(key), list)
+        for key in ("books", "transactions")
+    ):
+        return jsonify({"error": "Invalid snapshot"}), 400
+
+    with MUTATION_LOCK:
+        conn = get_connection()
+
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+
+            conn.execute("DELETE FROM stock_transactions")
+            conn.execute("DELETE FROM books")
+
+            conn.executemany("""
+                INSERT INTO books
+                (id, title, topic, price, quantity)
+                VALUES
+                (:id, :title, :topic, :price, :quantity)
+            """, data["books"])
+
+            conn.executemany("""
+                INSERT INTO stock_transactions
+                (transaction_id, item_id, status, created_at)
+                VALUES
+                (:transaction_id, :item_id, :status, :created_at)
+            """, data["transactions"])
+
+            conn.commit()
+
+        except (sqlite3.Error, TypeError, ValueError):
+            conn.rollback()
+
+            return jsonify({
+                "error": "Catalog snapshot rejected"
+            }), 400
+
+        finally:
+            conn.close()
+
+    return jsonify({"status": "replicated"}), 200
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({
+        "service": "catalog",
+        "status": "running",
+        "replica_id": REPLICA_ID,
+        "role": REPLICA_ROLE,
+        "replication_enabled": REPLICATION_ENABLED
+    }), 200
+
 
 if __name__ == "__main__":
     init_db()

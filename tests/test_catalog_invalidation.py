@@ -14,6 +14,10 @@ class CatalogInvalidationTests(unittest.TestCase):
             p = patch.object(catalog, key, value)
             p.start()
             self.addCleanup(p.stop)
+        pending = patch.object(catalog, 'PENDING_INVALIDATIONS', set())
+        pending.start()
+        self.addCleanup(pending.stop)
+
         catalog.init_db()
         self.client = catalog.app.test_client()
 
