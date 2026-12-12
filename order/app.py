@@ -33,7 +33,7 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "http://127.0.0.1:5000")
 REPLICATION_ENABLED = os.getenv("REPLICATION_ENABLED", "false").lower() == "true"
 REPLICATION_TIMEOUT = 5
 PURCHASE_LOCK = Lock()
-FORWARD_TIMEOUT = 30
+FORWARD_TIMEOUT = 60
 
 
 DB_PATH = os.getenv(
@@ -239,7 +239,7 @@ def compensate_purchase(transaction_id, item_id):
             json={
                 "transaction_id": transaction_id
             },
-            timeout=5
+            timeout=15
         )
 
     except requests.RequestException:
@@ -397,7 +397,7 @@ def execute_purchase(item_id):
             json={
                 "transaction_id": transaction_id
             },
-            timeout=5
+            timeout=15
         )
 
     except requests.RequestException:

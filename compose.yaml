@@ -1,16 +1,35 @@
-services:
-
+﻿services:
   catalog:
     build:
       context: ./catalog
     environment:
       DB_PATH: /data/books.db
+      REPLICA_ID: catalog-1
+      REPLICA_ROLE: primary
+      CATALOG_PEER_URL: http://catalog-2:5001
+      REPLICATION_ENABLED: "true"
       INVALIDATION_ENABLED: "true"
       FRONTEND_URL: http://frontend:5000
     volumes:
       - catalog_data:/data
     ports:
-      - "5001:5001"
+      - "127.0.0.1:5001:5001"
+    restart: unless-stopped
+
+  catalog-2:
+    build:
+      context: ./catalog
+    environment:
+      DB_PATH: /data/books.db
+      REPLICA_ID: catalog-2
+      REPLICA_ROLE: backup
+      REPLICATION_ENABLED: "true"
+      INVALIDATION_ENABLED: "true"
+      FRONTEND_URL: http://frontend:5000
+    volumes:
+      - catalog_replica_data:/data
+    ports:
+      - "127.0.0.1:5004:5001"
     restart: unless-stopped
 
   order-1:
@@ -27,9 +46,10 @@ services:
     volumes:
       - order_data:/data
     ports:
-      - "127.0.0.1:5002:5002"
+      - "127.0.0.1:5005:5002"
     depends_on:
       - catalog
+      - catalog-2
     restart: unless-stopped
 
   order-2:
@@ -56,18 +76,21 @@ services:
     build:
       context: ./frontend
     environment:
-      CATALOG_URLS: http://catalog:5001
+      CATALOG_URLS: http://catalog:5001,http://catalog-2:5001
       ORDER_URLS: http://order-1:5002,http://order-2:5002
-      CACHE_ENABLED: "true"
+      CACHE_ENABLED: "${CACHE_ENABLED:-true}"
     ports:
-      - "5000:5000"
+      - "5050:5000"
     depends_on:
       - catalog
+      - catalog-2
       - order-1
       - order-2
     restart: unless-stopped
 
 volumes:
   catalog_data:
+  catalog_replica_data:
   order_data:
   order_replica_data:
+

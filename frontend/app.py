@@ -12,7 +12,7 @@ else:
 app = Flask(__name__)
 read_cache = ReadCache()
 CACHE_ENABLED = os.getenv("CACHE_ENABLED", "true").lower() == "true"
-ORDER_REQUEST_TIMEOUT = float(os.getenv("ORDER_REQUEST_TIMEOUT", "40"))
+ORDER_REQUEST_TIMEOUT = float(os.getenv("ORDER_REQUEST_TIMEOUT", "75"))
 
 
 def replica_urls(plural, singular, default):
