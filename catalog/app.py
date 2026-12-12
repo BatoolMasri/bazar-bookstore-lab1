@@ -149,6 +149,37 @@ def init_db():
                 VALUES (?, ?, ?, ?, ?)
             """, books)
 
+        # Lab 2: Add the three required books.
+        new_books = [
+            (
+                5,
+                "How to finish Project 3 on time",
+                "distributed systems",
+                45,
+                10
+            ),
+            (
+                6,
+                "Why theory classes are so hard.",
+                "undergraduate school",
+                30,
+                10
+            ),
+            (
+                7,
+                "Spring in the Pioneer Valley",
+                "undergraduate school",
+                25,
+                10
+            )
+        ]
+
+        conn.executemany("""
+            INSERT OR IGNORE INTO books
+            (id, title, topic, price, quantity)
+            VALUES (?, ?, ?, ?, ?)
+        """, new_books)
+
         conn.commit()
 
     finally:
