@@ -4,7 +4,7 @@ from collections import Counter
 import uuid
 import requests
 
-BASE = 'http://localhost:5000'
+BASE = 'http://localhost:5050'
 CATALOG = 'http://localhost:5001'
 
 def info():

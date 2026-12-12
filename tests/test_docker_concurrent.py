@@ -4,7 +4,7 @@ import urllib.error
 import json
 from collections import Counter
 
-BASE_URL = "http://127.0.0.1:5000"
+BASE_URL = "http://127.0.0.1:5050"
 BOOK_ID = 2
 REQUEST_COUNT = 10
 

@@ -30,7 +30,7 @@ def snapshot(service):
 
 class OrderReplicationTest(unittest.TestCase):
     def test_replication_and_backup_outage(self):
-        for port, role in [(5002, 'primary'), (5003, 'backup')]:
+        for port, role in [(5005, 'primary'), (5003, 'backup')]:
             status, body = call(port, '/health')
             self.assertEqual(status, 200)
             self.assertEqual(body['role'], role)
@@ -41,7 +41,7 @@ class OrderReplicationTest(unittest.TestCase):
         self.assertGreaterEqual(stock, 2, 'Need two copies of book 1')
         baseline = snapshot('order-1')
         self.assertEqual(baseline, snapshot('order-2'), 'Replicas must initially agree')
-        for i, port in enumerate((5002, 5003), 1):
+        for i, port in enumerate((5005, 5003), 1):
             status, body = call(port, '/purchase/1', 'POST')
             self.assertEqual(status, 200, body)
             self.assertEqual(body['remaining_quantity'], stock-i)
@@ -53,7 +53,7 @@ class OrderReplicationTest(unittest.TestCase):
         before_failure = snapshot('order-1')
         try:
             compose('stop', 'order-2')
-            status, body = call(5002, '/purchase/1', 'POST')
+            status, body = call(5005, '/purchase/1', 'POST')
             self.assertEqual(status, 503)
             self.assertEqual(body['error'], 'Order backup unavailable; purchase not started')
             self.assertEqual(call(5001, '/info/1')[1]['quantity'], stock-2)
